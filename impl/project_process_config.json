@@ -1,0 +1,6 @@
+{
+  "TopModule": "board_top",
+  "MODE_IO": true,
+  "Verilog_Standard": "Vlg_Std_2001",
+  "Generate_Plain_Text_Timing_Report": true
+}

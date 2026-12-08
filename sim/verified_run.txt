@@ -1,0 +1,6 @@
+Icarus Verilog WebAssembly run, December 8, 2026
+CORE PASS: 771 cycles, 457 valid outputs
+UART PASS: period=1, 260 signed 24-bit words
+UART PASS: period=27000, 260 signed 24-bit words
+ALL TESTS PASSED
+/src.v:194: $finish called at 261291571357 (1ps)
