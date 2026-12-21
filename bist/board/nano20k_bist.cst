@@ -1,0 +1,10 @@
+IO_LOC "clk" 4;
+IO_PORT "clk" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_LOC "reset_button" 88;
+IO_PORT "reset_button" IO_TYPE=LVCMOS33 PULL_MODE=DOWN;
+IO_LOC "led_pass_n" 15;
+IO_PORT "led_pass_n" IO_TYPE=LVCMOS33 DRIVE=4;
+IO_LOC "led_fail_n" 16;
+IO_PORT "led_fail_n" IO_TYPE=LVCMOS33 DRIVE=4;
+IO_LOC "led_run_n" 17;
+IO_PORT "led_run_n" IO_TYPE=LVCMOS33 DRIVE=4;
