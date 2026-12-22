@@ -56,9 +56,51 @@ No external ADC, DAC, signal generator, RF hardware or USB-to-UART adapter is re
 
 ### 2.1 What is a digital signal?
 
-An analog signal changes continuously with time. A discrete-time signal is represented by samples at successive indices: $x[0], x[1], x[2], \ldots$. If sampling occurs uniformly at $f_s$ samples/second, the sample period is $T_s=1/f_s$.
+An analog signal changes continuously with time. A discrete-time signal is represented by a sequence of samples: x[0], x[1], x[2], and so on. The number in brackets is the sample index, starting at zero.
 
-For the board demo, $f_s=1000$ samples/s, so each nominal sample is 1 ms apart. The FPGA clock is much faster: 27 million cycles per second. **Sample rate and FPGA clock frequency are not the same thing.** Many FPGA clock cycles can occur between two accepted samples.
+The **sampling frequency** (f_s) tells us how many samples are accepted per second. The **sampling period** (T_s) tells us how much time passes between two consecutive samples when sampling is uniform.
+
+```text
+Sampling period = 1 / Sampling frequency
+
+T_s = 1 / f_s
+    = 1 sample / (1,000 samples/s)
+    = 0.001 s/sample
+    = 1 ms/sample
+```
+
+The FPGA clock is much faster: 27 MHz, or 27,000,000 clock cycles per second.
+
+```text
+Clock period = 1 / Clock frequency
+             = 1 cycle / (27,000,000 cycles/s)
+             ≈ 37.037 ns
+```
+
+**Sample rate and FPGA clock frequency are not the same thing.** At the normal board rate, 27,000 FPGA clock cycles occur between consecutive samples.
+
+#### Units and notation used in this project
+
+| Unit / notation | Meaning |
+| --- | --- |
+| Hz | Hertz: cycles per second |
+| kHz | 1,000 Hz |
+| MHz | 1,000,000 Hz |
+| samples/s | Accepted digital signal samples per second |
+| s | Seconds |
+| ms | Milliseconds: 1 ms = 0.001 s |
+| µs | Microseconds: 1 µs = 0.000001 s |
+| ns | Nanoseconds: 1 ns = 0.000000001 s |
+| bit | One binary digit (0 or 1) |
+| byte | 8 bits |
+| baud | Serial symbols per second; one bit per symbol for this UART |
+| cycles/sample | Signal cycles per accepted sample |
+| rad/sample | Digital angular frequency in radians per accepted sample |
+| dB | Decibels, a logarithmic ratio; 0 dB means unity magnitude gain |
+| count | One numerical input-amplitude unit |
+| Dimensionless | A ratio or coefficient without a physical unit |
+
+The board demo generates digital amplitude counts, not voltages. There is no ADC or physical signal calibration, so the input and scaled output are in **sample-amplitude counts**, not volts. The stored integer coefficients are scaled representations of dimensionless weights.
 
 ### 2.2 Why filter a signal?
 
@@ -70,15 +112,27 @@ A useful learning example is a signal containing low- and high-frequency tones. 
 
 An FIR is a linear time-invariant system whose impulse response is finite. This 16-tap design computes:
 
-$$
-y[n]=\sum_{k=0}^{15}h[k]x[n-k]
-$$
+```text
+y[n] = h[0] × x[n]
+     + h[1] × x[n-1]
+     + h[2] × x[n-2]
+     + ...
+     + h[15] × x[n-15]
+```
 
-- $x[n]$: newest input.
-- $x[n-k]$: input from $k$ accepted samples earlier.
-- $h[k]$: coefficient (weight) of the corresponding tap.
-- $y[n]$: filtered output.
-- $z^{-1}$: a one-sample delay, not necessarily one FPGA clock.
+In words: multiply each of the 16 most recent samples by its own coefficient, then add all 16 products. This weighted sum is called discrete-time convolution.
+
+| Symbol | Meaning | Unit |
+| --- | --- | --- |
+| n | Index of the newest accepted sample | Sample index |
+| k | Tap index, from 0 to 15 | Index |
+| x[n] | Newest input value | Amplitude counts |
+| x[n-k] | Input from k samples earlier | Amplitude counts |
+| h[k] | Weight for tap k | Dimensionless |
+| y[n] | Scaled filtered output | Amplitude counts |
+| z⁻¹ | One-sample delay | 1 accepted sample |
+
+For example, x[n-3] is the input from three accepted samples earlier. It is not necessarily the input from three FPGA clock cycles earlier.
 
 A tap is one weighted contribution to the sum; an order-15 FIR has 16 taps. No previous outputs are fed back into this filter. Only the current and delayed input samples contribute, which is why its impulse response ends after a finite number of samples. With finite coefficients it is BIBO stable.
 
@@ -105,16 +159,45 @@ If the input is an impulse, convolution produces the filter's coefficients (scal
 
 The transfer function and frequency response of the implemented filter are:
 
-$$
-H(z)=\sum_{k=0}^{15}h[k]z^{-k},\qquad
-H(e^{j\omega})=\sum_{k=0}^{15}h[k]e^{-j\omega k}
-$$
+The transfer function in the z-domain is:
 
-Here $h[k]=c[k]/128$, with the integer coefficients $c[k]$ listed below. $\omega=2\pi f/f_s$.
+```text
+H(z) = h[0] + h[1] × z⁻¹
+     + h[2] × z⁻² + ...
+     + h[15] × z⁻¹⁵
+```
+
+To evaluate how the filter responds to a sinusoid of frequency f, calculate the digital angular frequency first, then evaluate the real and imaginary parts of its frequency response.
+
+```text
+ω = 2 × π × f / f_s
+
+H_real = sum of h[k] × cos(ω × k)
+H_imag = sum of -h[k] × sin(ω × k)
+
+Magnitude = sqrt(H_real² + H_imag²)
+Gain (dB) = 20 × log10(Magnitude)
+```
+
+Each sum runs over all 16 taps (k = 0 to 15). H_real and H_imag are the real and imaginary components of the complex frequency response. Their magnitude is the ratio of output sinusoid amplitude to input sinusoid amplitude after the filter settles.
+
+| Symbol | Meaning | Unit |
+| --- | --- | --- |
+| f | Input sinusoid frequency | Hz |
+| f_s | Sample rate | samples/s |
+| ω (omega) | Digital angular frequency | rad/sample |
+| π (pi) | Mathematical constant, approximately 3.14159 | Dimensionless |
+| c[k] | Stored integer weight for tap k | Scaled integer |
+| h[k] | Actual weight = c[k] / 128 | Dimensionless |
+| H(z) | z-domain transfer function | Dimensionless |
+| Magnitude | Output/input amplitude ratio | Dimensionless |
+| Gain | Magnitude expressed logarithmically | dB |
+
+**Example:** for a 50 Hz tone at 1,000 samples/s, the normalized frequency is 50 / 1,000 = 0.05 cycles/sample. Its angular frequency is 2 × π × 0.05 ≈ 0.3142 rad/sample.
 
 The following values are calculated from those actual quantized coefficients (not measured on the hardware). The frequencies in hertz assume the nominal 1 kHz board sample rate.
 
-| Frequency / sample rate | At 1 kHz | Magnitude | Gain |
+| Normalized frequency (cycles/sample) | Frequency at 1,000 samples/s (Hz) | Magnitude (ratio) | Gain (dB) |
 | --- | ---: | ---: | ---: |
 | 0 | 0 Hz | 1.000 | 0 dB |
 | 0.025 | 25 Hz | 0.919 | −0.73 dB |
@@ -123,36 +206,122 @@ The following values are calculated from those actual quantized coefficients (no
 | 0.20 | 200 Hz | 0.013 | −37.96 dB |
 | 0.40 | 400 Hz | 0.0048 | −46.32 dB |
 
-The design has symmetric coefficients, $h[k]=h[15-k]$, yielding linear phase and a group delay of 7.5 samples in its passband. At 1 kHz, that is approximately 7.5 ms of signal delay. This is distinct from the **two-clock RTL pipeline latency**, which describes how long a calculation takes after a sample has entered the FPGA.
+The design has symmetric coefficients: h[k] = h[15-k]. This yields linear phase and a group delay of 7.5 samples in its passband.
 
-The Nyquist frequency is $f_s/2$. The chosen cutoff design parameter is 0.1 of Nyquist, or 0.05 cycles/sample (50 Hz for the board demo). The coefficient response has an approximately −3 dB frequency near 50.1 Hz. A short 16-tap windowed filter has a finite transition region; it is not an ideal brick-wall filter, and its stopband attenuation varies with frequency.
+```text
+Group delay = (Number of taps - 1) / 2
+            = (16 - 1) / 2
+            = 7.5 samples
+
+Time delay = 7.5 samples × 1 ms/sample
+           = 7.5 ms
+```
+
+This signal delay is distinct from the **two-clock RTL pipeline latency**, which describes how long a calculation takes after a sample has entered the FPGA.
+
+The Nyquist frequency is half the sampling frequency: 1,000 / 2 = 500 Hz. The chosen cutoff design parameter is 0.1 (10%) of Nyquist.
+
+```text
+Design cutoff = 0.1 × 500 Hz
+              = 50 Hz
+
+Normalized cutoff = 50 Hz / 1,000 samples/s
+                  = 0.05 cycles/sample
+```
+
+The actual quantized coefficient response has an approximately −3 dB frequency near 50.1 Hz. A short 16-tap windowed filter has a finite transition region; it is not an ideal brick-wall filter, and its stopband attenuation varies with frequency.
 
 ## 3. Designing the filter coefficients
 
 The script [tools/fir_design.py](tools/fir_design.py) reproduces the coefficients without requiring SciPy or MATLAB.
 
-The design follows four steps:
+### Step 1 — Choose the filter specifications
 
-1. Set the filter length $L=16$ and the normalized cutoff $q=0.1$ relative to Nyquist.
-2. Sample the ideal low-pass impulse response, centered at $(L-1)/2=7.5$.
-3. Multiply each sample by a Hamming window to limit truncation artifacts.
-4. Normalize the resulting impulse response to unity DC gain, multiply by 128 and round to integers.
+| Parameter | Value | Unit / meaning |
+| --- | ---: | --- |
+| L | 16 | Number of taps |
+| k | 0 to 15 | Tap index |
+| f_s | 1,000 | samples/s (board demo) |
+| Nyquist frequency | 500 | Hz |
+| q | 0.1 | Dimensionless fraction of Nyquist |
+| Cutoff design frequency | 50 | Hz |
+| π (pi) | 3.14159… | Dimensionless mathematical constant |
+| Scale factor | 128 | 2 raised to the power 7 |
 
-$$
-t=k-\frac{L-1}{2},\qquad h_{ideal}[k]=\frac{\sin(\pi q t)}{\pi t}
-$$
+### Step 2 — Calculate the ideal low-pass coefficients
 
-$$
-w[k]=0.54-0.46\cos\left(\frac{2\pi k}{L-1}\right)
-$$
+The ideal low-pass impulse response is a sinc-shaped function. A practical filter must use a finite number of values, so we take 16 samples centered around tap position 7.5.
 
-$$
-c[k]=\operatorname{round}\left(128\frac{h_{ideal}[k]w[k]}{\sum_i h_{ideal}[i]w[i]}\right)
-$$
+```text
+t = k - (L - 1) / 2
+  = k - 7.5
+
+h_ideal[k] = sin(π × q × t) / (π × t)
+```
+
+Here t is the offset of a tap from the center, expressed in sample intervals; h_ideal[k] is its dimensionless ideal weight. The sine argument is in radians. Because the tap count is even, no tap has t = 0 in this design.
+
+### Step 3 — Apply the Hamming window
+
+Abruptly truncating an infinite impulse response introduces unwanted oscillations in the frequency response. The Hamming window tapers the ends of the impulse response.
+
+```text
+w[k] = 0.54 - 0.46 × cos(2 × π × k / (L-1))
+
+g[k] = h_ideal[k] × w[k]
+```
+
+- w[k]: dimensionless Hamming-window value at tap k.
+- g[k]: dimensionless windowed coefficient.
+- The cosine argument is in radians.
+
+### Step 4 — Normalize and quantize to signed integers
+
+First, add all 16 windowed coefficients.
+
+```text
+S = g[0] + g[1] + ... + g[15]
+
+Floating-point coefficient = g[k] / S
+Stored coefficient c[k] = round(128 × g[k] / S)
+Actual coefficient h[k] = c[k] / 128
+```
+
+S is the dimensionless sum of the unnormalized weights. Dividing by S gives unity DC gain before quantization. Multiplying by 128 and rounding converts each fraction into a signed integer suitable for the FPGA. The resulting c[k] is stored as an 8-bit signed integer with seven implied fractional bits.
+
+### Worked example — Deriving tap 7
+
+Using k = 7, L = 16 and q = 0.1:
+
+```text
+t = 7 - 7.5 = -0.5 sample intervals
+
+h_ideal[7] = sin(π × 0.1 × -0.5) / (π × -0.5)
+           ≈ 0.0995893
+
+w[7] = 0.54 - 0.46 × cos(2 × π × 7 / 15)
+     ≈ 0.9899479
+
+g[7] = 0.0995893 × 0.9899479
+     ≈ 0.0985882
+
+S ≈ 0.7042770 (sum of all 16 windowed weights)
+
+Normalized weight ≈ 0.0985882 / 0.7042770
+                  ≈ 0.1399850
+
+c[7] = round(128 × 0.1399850)
+     = round(17.9181)
+     = 18
+
+h[7] = 18 / 128 = 0.140625
+```
+
+The final weight differs slightly from the floating-point design because fixed-point quantization rounds it to the nearest multiple of 1/128. All coefficient values in this worked example are dimensionless, except the stored integer representation and the tap offset.
 
 The final coefficients are:
 
-| Tap $k$ | Stored integer $c[k]$ | Actual coefficient $h[k]=c[k]/128$ |
+| Tap index k | Stored integer c[k] (8-bit signed) | Actual weight h[k] = c[k] / 128 (dimensionless) |
 | ---: | ---: | ---: |
 | 0 | 0 | 0 |
 | 1 | 1 | 0.0078125 |
@@ -192,13 +361,21 @@ DC gain: 1.0
 
 The theoretical coefficients contain fractional values. Floating-point arithmetic is possible on an FPGA but requires more complex hardware. Fixed point represents fractional values using integers and an implied binary point, making it easier to build a compact, deterministic datapath.
 
-This design uses signed eight-bit coefficients with seven fractional bits (often called Q1.7). An integer value of 18 represents $18/2^7=0.140625$.
+This design uses signed eight-bit coefficients with seven fractional bits (often called Q1.7). An integer value of 18 represents 18 / 128 = 0.140625 (a dimensionless weight). The scale factor is 2 raised to the power 7, or 128.
 
 The input is a signed integer, not a fraction. The FPGA multiplies raw integers and retains their sum:
 
-$$
-y_{raw}[n]=\sum_{k=0}^{15}c[k]x[n-k],\qquad y[n]=\frac{y_{raw}[n]}{128}
-$$
+```text
+Raw output =
+    c[0] × x[n]
+  + c[1] × x[n-1]
+  + ...
+  + c[15] × x[n-15]
+
+Scaled output = Raw output / 128
+```
+
+The raw output is an integer encoded at 128 times the sample-amplitude scale. One increment in the raw result represents 1/128 of one sample-amplitude count. The scaled output is expressed in the same amplitude-count units as the input.
 
 The division by 128 is performed for display in Python. The RTL does not truncate, round, saturate or divide the sum.
 
@@ -218,13 +395,18 @@ Sixteen arbitrary full-width signed 16-bit products can be safely accumulated in
 
 ### 4.3 Numerical example
 
-For a constant input of 10 and a fully settled history:
+For a constant input of 10 amplitude counts and a fully settled history:
 
-$$
-y_{raw}=10(0+1+2+5+\cdots+1+0)=1280
-$$
+```text
+Sum of stored coefficients = 128
 
-The scaled result is $1280/128=10$. For a constant input of −10, the raw sum is −1280 and the scaled result is −10. Signed multiply, signed addition and signed decoding on the PC are essential.
+Raw output = 10 × 128 = 1,280 (raw integer)
+
+Scaled output = 1,280 / 128
+              = 10 amplitude counts
+```
+
+For a constant input of −10 amplitude counts, the raw sum is −1,280 and the scaled result is −10 amplitude counts. Signed multiply, signed addition and signed decoding on the PC are essential.
 
 ## 5. FPGA architecture
 
@@ -284,7 +466,7 @@ always @(posedge clk)
 
 When `enable=1`, the newest byte is inserted into the lowest eight bits, the existing samples move toward the older positions, and the oldest sample is discarded. On an idle cycle, history does not shift. Reset fills all 16 positions with zero.
 
-This is the digital implementation of the sequence of $z^{-1}$ delay elements. Crucially, the delay here represents an **accepted sample**, not every rising clock edge.
+This is the digital implementation of the sequence of one-sample delay (z⁻¹) elements. Crucially, the delay here represents an **accepted sample**, not every rising clock edge.
 
 ### 6.2 [mac_unit.v](rtl/mac_unit.v) — signed multiplication
 
@@ -300,7 +482,7 @@ The name says MAC (multiply-accumulate), but this individual module performs onl
 
 ### 6.3 [adder_tree.v](rtl/adder_tree.v) — combine all products
 
-The packed product bus has $16\times16=256$ bits. Product 0 occupies bits 15:0, product 1 occupies bits 31:16, and so on.
+The packed product bus has 16 products × 16 bits/product = 256 bits. Product 0 occupies bits 15:0, product 1 occupies bits 31:16, and so on.
 
 ```text
 16 signed products (16 bits each)
@@ -395,13 +577,23 @@ This is the difference between **latency** (time taken by one result) and **thro
 
 The history starts at zero. The generator accepts input values 0, 1, 2, 3, 4, etc. Because the first coefficient is zero, the newest sample initially contributes nothing.
 
-| Sample index | History (newest first; remaining entries zero) | Raw weighted sum | Result |
+| Sample index | History (newest first) | Raw weighted sum (integer) | Raw result |
 | ---: | --- | --- | ---: |
-| 0 | 0, 0, 0, 0, 0 | $0\times0$ | 0 |
-| 1 | 1, 0, 0, 0, 0 | $1\times0+0\times1$ | 0 |
-| 2 | 2, 1, 0, 0, 0 | $2\times0+1\times1$ | 1 |
-| 3 | 3, 2, 1, 0, 0 | $3\times0+2\times1+1\times2$ | 4 |
-| 4 | 4, 3, 2, 1, 0 | $4\times0+3\times1+2\times2+1\times5$ | 12 |
+| 0 | 0, 0, 0, 0, 0 | 0 × 0 | 0 |
+| 1 | 1, 0, 0, 0, 0 | 1 × 0 + 0 × 1 | 0 |
+| 2 | 2, 1, 0, 0, 0 | 2 × 0 + 1 × 1 | 1 |
+| 3 | 3, 2, 1, 0, 0 | 3 × 0 + 2 × 1 + 1 × 2 | 4 |
+| 4 | 4, 3, 2, 1, 0 | 4 × 0 + 3 × 1 + 2 × 2 + 1 × 5 | 12 |
+
+The remaining history entries are zero in each row. The history values are amplitude counts. The raw result must be divided by 128 to find the actual filtered amplitude.
+
+| Sample index | Raw result | Scaled result (amplitude counts) |
+| ---: | ---: | ---: |
+| 0 | 0 | 0 |
+| 1 | 0 | 0 |
+| 2 | 1 | 0.0078125 |
+| 3 | 4 | 0.03125 |
+| 4 | 12 | 0.09375 |
 
 The early results are legitimate zero-padded convolution outputs, not incorrect values to discard. There is a filter startup transient while the history fills, but every accepted sample has a corresponding result. The two-clock valid pipeline identifies exactly when to read it.
 
@@ -411,9 +603,14 @@ The early results are legitimate zero-padded convolution outputs, not incorrect 
 
 The FPGA runs at 27 MHz. `SAMPLE_PERIOD=27000` produces nominally:
 
-$$
-f_s=\frac{27,000,000}{27,000}=1000\ \text{samples/s}
-$$
+```text
+Sample rate = FPGA clock frequency / Sample period (cycles)
+            = 27,000,000 cycles/s / 27,000 cycles/sample
+            = 1,000 samples/s
+
+Time between samples = 1 sample / (1,000 samples/s)
+                     = 0.001 s = 1 ms
+```
 
 After reset, the first sample is zero; the generator waits for its countdown to expire. Each accepted sample increments the signed register, creating:
 
@@ -443,7 +640,24 @@ Each 24-bit output is split into three bytes, **least significant byte first**, 
 | 1280 | 000500 | 00 05 00 |
 | −1280 | FFFB00 | 00 FB FF |
 
-The configured divider produces an actual nominal-clock bit rate of $27,000,000/234\approx115,385$ baud, about 0.16% higher than 115200. One three-byte word occupies 30 bit periods, or 260 µs at the FPGA divider setting. This fits within the nominal 1 ms sample period.
+The configured divider, CLKS_PER_BIT = 234 clock cycles per serial bit, gives the following values:
+
+```text
+Actual UART bit rate = 27,000,000 cycles/s
+                       / 234 cycles/bit
+                     ≈ 115,385 bits/s (baud)
+
+Duration of one bit = 234 / 27,000,000 s
+                    ≈ 8.667 µs
+
+Bits per word = 3 bytes × 10 serial bits/byte
+              = 30 serial bits
+
+Word transmission time = 30 × 8.667 µs
+                       ≈ 260 µs
+```
+
+The actual baud rate is approximately 0.16% above the nominal setting of 115,200 baud. The 260 µs word transmission time is shorter than the nominal 1,000 µs (1 ms) sample interval.
 
 The host must reconstruct exactly three bytes as a signed little-endian 24-bit word. A regular text terminal may show unreadable characters because these are binary values, not ASCII digits. There is no packet header or checksum; the reset handshake is used to align word boundaries.
 
@@ -539,7 +753,7 @@ Test cases cover:
 | UART nominal period and saturated requests | Serial framing, word order, sign, wraparound and backpressure |
 | Reset during UART transmission | Return to idle and clean restart |
 
-The mixed tone is generated in the Python model at 0.05 and 0.40 cycles per sample. The quantized filter passes the lower component more strongly than the higher one.
+The mixed tone is generated in the Python model at 0.05 and 0.40 cycles per sample (equivalent to 50 Hz and 400 Hz if the sample rate is 1,000 samples/s). The quantized filter passes the lower component more strongly than the higher one.
 
 ### 10.3 HDL testbench process
 
